@@ -1,5 +1,4 @@
-
-name: NovaStore Docker CI
+name: NovaStore Docker CI-CD
 
 on:
   push:
@@ -7,22 +6,54 @@ on:
       - main
 
 jobs:
-  build-and-push:
-    runs-on: ubuntu-latest
+  build-and-deploy:
+    runs-on: self-hosted
 
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login \
+            --username "$DOCKERHUB_USERNAME" \
+            --password-stdin
 
-      - name: Build and Push Docker Image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: aqsayasmin728/novastore-frontend:latest
+      - name: Build Docker Image
+        run: |
+          docker build -t aqsayasmin728/novastore-frontend:latest .
+
+      - name: Push Image to Docker Hub
+        run: |
+          docker push aqsayasmin728/novastore-frontend:latest
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/novastore_deploy_key
+          chmod 600 ~/.ssh/novastore_deploy_key
+          ssh-keyscan -H 10.0.2.3 >> ~/.ssh/known_hosts
+
+      - name: Deploy on Deployment Server
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s' "$DOCKERHUB_TOKEN" | ssh \
+            -i ~/.ssh/novastore_deploy_key \
+            -o BatchMode=yes \
+            aqsa@10.0.2.3 '
+              docker login -u aqsayasmin728 --password-stdin &&
+              docker pull aqsayasmin728/novastore-frontend:latest &&
+              (docker rm -f novastore-frontend-container || true) &&
+              docker run -d \
+                --name novastore-frontend-container \
+                --restart unless-stopped \
+                -p 8084:80 \
+                aqsayasmin728/novastore-frontend:latest
+            '
